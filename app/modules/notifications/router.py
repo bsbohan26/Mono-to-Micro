@@ -1,7 +1,9 @@
 """Notification HTTP layer. Wires requests to NotificationService.
 
-Notifications are normally emitted as a side effect of creating an order, but
-these endpoints let a caller re-trigger or inspect them directly.
+Notifications are normally emitted by the consumer that reads `order.created`
+events off Redis (see consumer.py). This HTTP entry point accepts the same
+event shape so a notification can be (re)processed directly, and exposes a read
+endpoint. It no longer reaches into the orders or users modules.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +14,14 @@ from app.core.db import get_session
 from app.modules.notifications.service import NotificationService
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
+
+
+class OrderCreatedEvent(BaseModel):
+    order_id: int
+    user_id: int
+    user_name: str
+    item: str
+    user_email: str | None = None
 
 
 class NotificationOut(BaseModel):
@@ -32,14 +42,14 @@ def list_for_order(
     return NotificationService(session).list_for_order(order_id)
 
 
-@router.post("/order/{order_id}", response_model=NotificationOut, status_code=201)
-def notify_order(
-    order_id: int, session: Session = Depends(get_session)
+@router.post("/handle", response_model=NotificationOut, status_code=201)
+def handle_order_created(
+    event: OrderCreatedEvent, session: Session = Depends(get_session)
 ) -> NotificationOut:
-    notification = NotificationService(session).notify_order_created(order_id)
+    notification = NotificationService(session).handle_order_created(event.dict())
     if not notification:
         raise HTTPException(
             status_code=409,
-            detail="Notification already sent or order/user not found",
+            detail="Notification already sent for this order",
         )
     return notification

@@ -1,13 +1,13 @@
 """Order business logic.
 
-Demonstrates two shared-infra conventions at once:
+Demonstrates the shared-infra conventions:
 - the shared SQLAlchemy session (via OrderRepository)
 - the shared Redis client for a cached user lookup
 
-On creation it also fires a notification. The import of the notifications
-service is deliberately deferred to call time so the monolith can wire the two
-together without a circular import at module load. This is exactly the kind of
-coupling the extraction guide will tease apart.
+On creation it publishes an `order.created` event onto the shared Redis event
+channel. It no longer calls the notifications module in-process -- that coupling
+has been extracted. Notifications consumes the event asynchronously, off the
+order-creation hot path.
 """
 
 import json
@@ -17,6 +17,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.cache import redis_client
+from app.core.events import ORDER_CREATED, publish
 from app.modules.orders.models import Order
 from app.modules.orders.repository import OrderRepository
 from app.modules.users.repository import UserRepository
@@ -65,9 +66,17 @@ class OrderService:
         order = self.repo.create(user_id=user_id, item=item, amount=amount)
         logger.info("Created order id=%s for user_id=%s", order.id, user_id)
 
-        # Deferred import: notifications depends on orders, so importing it at
-        # call time avoids a circular import. Coupling stays explicit.
-        from app.modules.notifications.service import NotificationService
-
-        NotificationService(self.session).notify_order_created(order.id)
+        # Decoupled handoff: publish an event instead of calling notifications
+        # in-process. The payload carries everything notifications needs, so the
+        # notifications service no longer reads the orders/users tables itself.
+        publish(
+            ORDER_CREATED,
+            {
+                "order_id": order.id,
+                "user_id": user["id"],
+                "user_name": user["name"],
+                "user_email": user["email"],
+                "item": order.item,
+            },
+        )
         return order
