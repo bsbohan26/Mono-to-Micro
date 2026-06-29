@@ -1,7 +1,7 @@
 """Notification HTTP layer. Wires requests to NotificationService.
 
-Notifications are normally emitted as a side effect of creating an order, but
-these endpoints let a caller re-trigger or inspect them directly.
+The POST endpoint now accepts an explicit event payload so the router does
+not need to import Orders or Users to look up order/user data.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -25,6 +25,12 @@ class NotificationOut(BaseModel):
         from_attributes = True
 
 
+class OrderCreatedPayload(BaseModel):
+    user_id: int
+    item: str
+    user_name: str
+
+
 @router.get("/order/{order_id}", response_model=list[NotificationOut])
 def list_for_order(
     order_id: int, session: Session = Depends(get_session)
@@ -34,9 +40,12 @@ def list_for_order(
 
 @router.post("/order/{order_id}", response_model=NotificationOut, status_code=201)
 def notify_order(
-    order_id: int, session: Session = Depends(get_session)
+    order_id: int,
+    body: OrderCreatedPayload,
+    session: Session = Depends(get_session),
 ) -> NotificationOut:
-    notification = NotificationService(session).notify_order_created(order_id)
+    payload = {"order_id": order_id, **body.model_dump()}
+    notification = NotificationService(session).notify_order_created(payload)
     if not notification:
         raise HTTPException(
             status_code=409,

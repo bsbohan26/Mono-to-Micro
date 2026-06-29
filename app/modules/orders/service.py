@@ -4,10 +4,8 @@ Demonstrates two shared-infra conventions at once:
 - the shared SQLAlchemy session (via OrderRepository)
 - the shared Redis client for a cached user lookup
 
-On creation it also fires a notification. The import of the notifications
-service is deliberately deferred to call time so the monolith can wire the two
-together without a circular import at module load. This is exactly the kind of
-coupling the extraction guide will tease apart.
+On creation it publishes an order.created event to Redis; the Notification
+service consumes it asynchronously.
 """
 
 import json
@@ -17,13 +15,13 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.cache import redis_client
+from app.core.events import ORDER_CREATED_CHANNEL, publish
 from app.modules.orders.models import Order
 from app.modules.orders.repository import OrderRepository
 from app.modules.users.repository import UserRepository
 
 logger = logging.getLogger(__name__)
 
-# Cached user lookups live under this key prefix in the shared Redis instance.
 USER_CACHE_PREFIX = "user:"
 USER_CACHE_TTL_SECONDS = 300
 
@@ -65,9 +63,10 @@ class OrderService:
         order = self.repo.create(user_id=user_id, item=item, amount=amount)
         logger.info("Created order id=%s for user_id=%s", order.id, user_id)
 
-        # Deferred import: notifications depends on orders, so importing it at
-        # call time avoids a circular import. Coupling stays explicit.
-        from app.modules.notifications.service import NotificationService
-
-        NotificationService(self.session).notify_order_created(order.id)
+        publish(ORDER_CREATED_CHANNEL, {
+            "order_id": order.id,
+            "user_id": user["id"],
+            "item": order.item,
+            "user_name": user["name"],
+        })
         return order
